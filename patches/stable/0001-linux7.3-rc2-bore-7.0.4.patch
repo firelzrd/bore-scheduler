@@ -1,7 +1,7 @@
-From c231b7f5921b80f10ffb271026c3264fe3c22371 Mon Sep 17 00:00:00 2001
+From 73ea2f60e82af6ac7cd4e001fb622d67a29cc9e9 Mon Sep 17 00:00:00 2001
 From: Masahito S <firelzrd@gmail.com>
-Date: Sat, 19 Dec 2026 15:16:18 +0900
-Subject: [PATCH] linux7.4-rc7-bore-7.0.3
+Date: Sun, 20 Dec 2026 16:05:14 +0900
+Subject: [PATCH] linux7.3-rc2-bore-7.0.4
 
 ---
  include/linux/sched.h        |  29 ++
@@ -16,17 +16,17 @@ Subject: [PATCH] linux7.4-rc7-bore-7.0.3
  kernel/sched/build_utility.c |   4 +
  kernel/sched/core.c          |  12 +
  kernel/sched/debug.c         |  61 ++++
- kernel/sched/fair.c          | 186 +++++++++++-
+ kernel/sched/fair.c          | 190 +++++++++++-
  kernel/sched/sched.h         |   9 +
- 14 files changed, 957 insertions(+), 10 deletions(-)
+ 14 files changed, 960 insertions(+), 11 deletions(-)
  create mode 100644 include/linux/sched/bore.h
  create mode 100644 kernel/sched/bore.c
 
 diff --git a/include/linux/sched.h b/include/linux/sched.h
-index adde12445b..8bbee4a0b2 100644
+index 8b3d47a325..896f42564b 100644
 --- a/include/linux/sched.h
 +++ b/include/linux/sched.h
-@@ -833,6 +833,32 @@ struct task_ipi_mask {
+@@ -832,6 +832,32 @@ struct task_ipi_mask {
  struct task_ipi_mask { };
  #endif
  
@@ -59,7 +59,7 @@ index adde12445b..8bbee4a0b2 100644
  struct task_struct {
  #ifdef CONFIG_THREAD_INFO_IN_TASK
  	/*
-@@ -896,6 +922,9 @@ struct task_struct {
+@@ -893,6 +919,9 @@ struct task_struct {
  #ifdef CONFIG_SCHED_CLASS_EXT
  	struct sched_ext_entity		scx;
  #endif
@@ -71,7 +71,7 @@ index adde12445b..8bbee4a0b2 100644
  #ifdef CONFIG_SCHED_CORE
 diff --git a/include/linux/sched/bore.h b/include/linux/sched/bore.h
 new file mode 100644
-index 0000000000..69f84bedbc
+index 0000000000..9e84370b08
 --- /dev/null
 +++ b/include/linux/sched/bore.h
 @@ -0,0 +1,64 @@
@@ -88,7 +88,7 @@ index 0000000000..69f84bedbc
 +#define SCHED_BORE_AUTHOR   "Masahito Suzuki"
 +#define SCHED_BORE_PROGNAME "BORE CPU Scheduler modification"
 +
-+#define SCHED_BORE_VERSION  "7.0.3"
++#define SCHED_BORE_VERSION  "7.0.4"
 +
 +extern u8   __read_mostly sched_bore;
 +DECLARE_STATIC_KEY_TRUE(sched_bore_key);
@@ -140,10 +140,10 @@ index 0000000000..69f84bedbc
 +
 +#endif /* _KERNEL_SCHED_BORE_H */
 diff --git a/init/Kconfig b/init/Kconfig
-index c8a7cfa60a..0983e0a6cf 100644
+index 8583d9f06c..c2fba24925 100644
 --- a/init/Kconfig
 +++ b/init/Kconfig
-@@ -1297,6 +1297,23 @@ config CHECKPOINT_RESTORE
+@@ -1489,6 +1489,23 @@ config CHECKPOINT_RESTORE
  
  	  If unsure, say N here.
  
@@ -193,10 +193,10 @@ index ce1435cb08..9eee2005e2 100644
 +	 an unnecessarily large base slice, resulting in high scheduling
 +	 latency and poor system responsiveness.
 diff --git a/kernel/exit.c b/kernel/exit.c
-index d5e7bc2af8..8bec67f213 100644
+index 97686af895..db7a36e7f4 100644
 --- a/kernel/exit.c
 +++ b/kernel/exit.c
-@@ -147,7 +147,11 @@ static void __unhash_process(struct release_task_post *post, struct task_struct
+@@ -146,7 +146,11 @@ static void __unhash_process(struct release_task_post *post, struct task_struct
  		detach_pid(post->pids, p, PIDTYPE_SID);
  
  		list_del_rcu(&p->tasks);
@@ -209,7 +209,7 @@ index d5e7bc2af8..8bec67f213 100644
  	}
  	list_del_rcu(&p->thread_node);
 diff --git a/kernel/fork.c b/kernel/fork.c
-index 19c2cf8dd9..8a8e4e2d83 100644
+index 416758c8a3..835f155bb0 100644
 --- a/kernel/fork.c
 +++ b/kernel/fork.c
 @@ -120,6 +120,10 @@
@@ -223,7 +223,7 @@ index 19c2cf8dd9..8a8e4e2d83 100644
  #include <trace/events/sched.h>
  
  #define CREATE_TRACE_POINTS
-@@ -2460,6 +2464,11 @@ __latent_entropy struct task_struct *copy_process(
+@@ -2448,6 +2452,11 @@ __latent_entropy struct task_struct *copy_process(
  	p->start_time = ktime_get_ns();
  	p->start_boottime = ktime_get_boottime_ns();
  
@@ -235,7 +235,7 @@ index 19c2cf8dd9..8a8e4e2d83 100644
  	/*
  	 * Make it visible to the rest of the system, but dont wake it up yet.
  	 * Need tasklist lock for parent etc handling!
-@@ -2551,7 +2560,11 @@ __latent_entropy struct task_struct *copy_process(
+@@ -2533,7 +2542,11 @@ __latent_entropy struct task_struct *copy_process(
  							 p->real_parent->signal->is_child_subreaper;
  			if (clone_flags & CLONE_AUTOREAP)
  				p->signal->autoreap = 1;
@@ -248,7 +248,7 @@ index 19c2cf8dd9..8a8e4e2d83 100644
  			attach_pid(p, PIDTYPE_TGID);
  			attach_pid(p, PIDTYPE_PGID);
 diff --git a/kernel/futex/waitwake.c b/kernel/futex/waitwake.c
-index cf18309e57..066cd1990b 100644
+index d4483d15d3..7fa31c8d7c 100644
 --- a/kernel/futex/waitwake.c
 +++ b/kernel/futex/waitwake.c
 @@ -4,6 +4,9 @@
@@ -264,7 +264,7 @@ index cf18309e57..066cd1990b 100644
 @@ -384,7 +387,15 @@ void futex_do_wait(struct futex_q *q, struct hrtimer_sleeper *timeout)
  		 * is no timeout, or if it has yet to expire.
  		 */
- 		if (!timeout || hrtimer_sleeper_task_get(timeout))
+ 		if (!timeout || timeout->task)
 +#ifdef CONFIG_SCHED_BORE
 +		{
 +			current->bore.futex_waiting = true;
@@ -847,7 +847,7 @@ index e2cf3b08d4..aad2259302 100644
  
  #ifdef CONFIG_CGROUP_CPUACCT
 diff --git a/kernel/sched/core.c b/kernel/sched/core.c
-index 514c4b5290..c916aff5fb 100644
+index b998ef6b87..a85267034c 100644
 --- a/kernel/sched/core.c
 +++ b/kernel/sched/core.c
 @@ -99,6 +99,10 @@
@@ -861,7 +861,7 @@ index 514c4b5290..c916aff5fb 100644
  EXPORT_TRACEPOINT_SYMBOL_GPL(ipi_send_cpu);
  EXPORT_TRACEPOINT_SYMBOL_GPL(ipi_send_cpumask);
  
-@@ -1564,7 +1568,11 @@ int tg_nop(struct task_group *tg, void *data)
+@@ -1533,7 +1537,11 @@ int tg_nop(struct task_group *tg, void *data)
  
  void set_load_weight(struct task_struct *p, bool update_load)
  {
@@ -873,7 +873,7 @@ index 514c4b5290..c916aff5fb 100644
  	struct load_weight lw;
  
  	if (task_has_idle_policy(p)) {
-@@ -8970,6 +8978,10 @@ void __init sched_init(void)
+@@ -8985,6 +8993,10 @@ void __init sched_init(void)
  	BUG_ON(!sched_class_above(&ext_sched_class, &idle_sched_class));
  #endif
  
@@ -885,7 +885,7 @@ index 514c4b5290..c916aff5fb 100644
  
  #ifdef CONFIG_FAIR_GROUP_SCHED
 diff --git a/kernel/sched/debug.c b/kernel/sched/debug.c
-index dcf9b1daf3..22c6193634 100644
+index 72236db679..d11bef5b3d 100644
 --- a/kernel/sched/debug.c
 +++ b/kernel/sched/debug.c
 @@ -170,6 +170,53 @@ static const struct file_operations sched_feat_fops = {
@@ -950,7 +950,7 @@ index dcf9b1daf3..22c6193634 100644
  
  #ifdef CONFIG_SCHED_CACHE
  static ssize_t
-@@ -715,12 +763,19 @@ static __init int sched_init_debug(void)
+@@ -721,12 +769,19 @@ static __init int sched_init_debug(void)
  	debugfs_create_file("preempt", 0644, debugfs_sched, NULL, &sched_dynamic_fops);
  #endif
  
@@ -970,7 +970,7 @@ index dcf9b1daf3..22c6193634 100644
  	debugfs_create_u32("migration_cost_ns", 0644, debugfs_sched, &sysctl_sched_migration_cost);
  	debugfs_create_u32("nr_migrate", 0644, debugfs_sched, &sysctl_sched_nr_migrate);
  
-@@ -986,6 +1041,9 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
+@@ -992,6 +1047,9 @@ print_task(struct seq_file *m, struct rq *rq, struct task_struct *p)
  		SPLIT_NS(schedstat_val_or_zero(p->stats.sum_sleep_runtime)),
  		SPLIT_NS(schedstat_val_or_zero(p->stats.sum_block_runtime)));
  
@@ -980,7 +980,7 @@ index dcf9b1daf3..22c6193634 100644
  #ifdef CONFIG_NUMA_BALANCING
  	SEQ_printf(m, "   %d      %d", task_node(p), task_numa_group_id(p));
  #endif
-@@ -1477,6 +1535,9 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
+@@ -1481,6 +1539,9 @@ void proc_sched_show_task(struct task_struct *p, struct pid_namespace *ns,
  	__PS("nr_involuntary_switches", p->nivcsw);
  
  	P(se.load.weight);
@@ -991,7 +991,7 @@ index dcf9b1daf3..22c6193634 100644
  	P(se.avg.runnable_sum);
  	P(se.avg.util_sum);
 diff --git a/kernel/sched/fair.c b/kernel/sched/fair.c
-index 96e6a3b1b3..a06015ee61 100644
+index ade1eceb39..96f45287d4 100644
 --- a/kernel/sched/fair.c
 +++ b/kernel/sched/fair.c
 @@ -61,6 +61,10 @@
@@ -1063,7 +1063,7 @@ index 96e6a3b1b3..a06015ee61 100644
  
  void __init sched_init_granularity(void)
  {
-@@ -1069,7 +1094,11 @@ struct sched_entity *__pick_first_entity(struct cfs_rq *cfs_rq)
+@@ -1117,7 +1142,11 @@ struct sched_entity *__pick_first_entity(struct cfs_rq *cfs_rq)
   */
  static inline void set_protect_slice(struct cfs_rq *cfs_rq, struct sched_entity *se)
  {
@@ -1075,7 +1075,7 @@ index 96e6a3b1b3..a06015ee61 100644
  	u64 vprot = se->deadline;
  
  	if (sched_feat(RUN_TO_PARITY))
-@@ -1156,8 +1185,17 @@ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq, bool protect)
+@@ -1201,8 +1230,17 @@ static struct sched_entity *pick_eevdf(struct cfs_rq *cfs_rq, bool protect)
  	if (curr && (!curr->on_rq || !entity_eligible(cfs_rq, curr)))
  		curr = NULL;
  
@@ -1095,7 +1095,7 @@ index 96e6a3b1b3..a06015ee61 100644
  
  	/* Pick the leftmost entity if it's eligible */
  	if (se && entity_eligible(cfs_rq, se)) {
-@@ -1213,6 +1251,7 @@ struct sched_entity *__pick_last_entity(struct cfs_rq *cfs_rq)
+@@ -1258,6 +1296,7 @@ struct sched_entity *__pick_last_entity(struct cfs_rq *cfs_rq)
  /**************************************************************
   * Scheduling class statistics methods:
   */
@@ -1103,7 +1103,7 @@ index 96e6a3b1b3..a06015ee61 100644
  int sched_update_scaling(void)
  {
  	unsigned int factor = get_update_sysctl_factor();
-@@ -1224,6 +1263,7 @@ int sched_update_scaling(void)
+@@ -1269,6 +1308,7 @@ int sched_update_scaling(void)
  
  	return 0;
  }
@@ -1111,7 +1111,7 @@ index 96e6a3b1b3..a06015ee61 100644
  
  static void clear_buddies(struct cfs_rq *cfs_rq, struct sched_entity *se);
  
-@@ -2160,6 +2200,41 @@ static void pref_llc_running_dec(struct rq *rq, struct task_struct *p) {}
+@@ -2010,6 +2050,41 @@ static void account_llc_dequeue(struct rq *rq, struct task_struct *p) {}
  
  #endif /* CONFIG_SCHED_CACHE */
  
@@ -1153,7 +1153,7 @@ index 96e6a3b1b3..a06015ee61 100644
  /*
   * Used by other classes to account runtime.
   */
-@@ -2201,6 +2276,10 @@ static void update_curr(struct cfs_rq *cfs_rq)
+@@ -2051,6 +2126,10 @@ static void update_curr(struct cfs_rq *cfs_rq)
  	curr->vruntime += calc_delta_fair(delta_exec, curr);
  	resched = update_deadline(cfs_rq, curr);
  
@@ -1164,7 +1164,7 @@ index 96e6a3b1b3..a06015ee61 100644
  	/*
  	 * If the fair_server is active, we need to account for the
  	 * fair_server time whether or not the task is running on
-@@ -4954,8 +5033,22 @@ unsigned long __calc_prop_weight(struct cfs_rq *cfs_rq, struct sched_entity *se,
+@@ -4795,8 +4874,22 @@ unsigned long __calc_prop_weight(struct cfs_rq *cfs_rq, struct sched_entity *se,
  	return max(weight, MIN_SHARES);
  }
  
@@ -1187,7 +1187,7 @@ index 96e6a3b1b3..a06015ee61 100644
  {
  	struct sched_entity *se = &p->se;
  	unsigned long weight = NICE_0_LOAD;
-@@ -6336,14 +6429,13 @@ void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
+@@ -6177,14 +6270,13 @@ void __setparam_fair(struct task_struct *p, const struct sched_attr *attr)
  static void
  place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
  {
@@ -1203,7 +1203,7 @@ index 96e6a3b1b3..a06015ee61 100644
  
  	if (flags & ENQUEUE_QUEUED)
  		nr_queued -= 1;
-@@ -6466,7 +6558,18 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+@@ -6299,7 +6391,18 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
  		se->rel_deadline = 0;
  		return;
  	}
@@ -1223,7 +1223,7 @@ index 96e6a3b1b3..a06015ee61 100644
  	/*
  	 * When joining the competition; the existing tasks will be,
  	 * on average, halfway through their slice, as such start tasks
-@@ -6475,10 +6578,25 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+@@ -6308,10 +6411,25 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
  	if (sched_feat(PLACE_DEADLINE_INITIAL) && (flags & ENQUEUE_INITIAL))
  		vslice /= 2;
  
@@ -1249,16 +1249,16 @@ index 96e6a3b1b3..a06015ee61 100644
  }
  
  static void check_enqueue_throttle(struct cfs_rq *cfs_rq);
-@@ -8073,7 +8191,7 @@ static int choose_idle_cpu(int cpu, struct task_struct *p)
+@@ -7900,7 +8018,7 @@ static int choose_idle_cpu(int cpu, struct task_struct *p)
  }
  
  static void
--requeue_delayed_task(struct cfs_rq *cfs_rq, struct sched_entity *se)
-+requeue_delayed_task(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
+-requeue_delayed_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
++requeue_delayed_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int flags)
  {
  	/*
  	 * se->sched_delayed should imply: se->on_rq == 1.
-@@ -8087,7 +8205,13 @@ requeue_delayed_task(struct cfs_rq *cfs_rq, struct sched_entity *se)
+@@ -7914,7 +8032,13 @@ requeue_delayed_entity(struct cfs_rq *cfs_rq, struct sched_entity *se)
  		cfs_rq->h_nr_queued--;
  		if (se != cfs_rq->curr)
  			__dequeue_entity(cfs_rq, se);
@@ -1273,16 +1273,25 @@ index 96e6a3b1b3..a06015ee61 100644
  		if (se != cfs_rq->curr)
  			__enqueue_entity(cfs_rq, se);
  		cfs_rq->h_nr_queued++;
-@@ -8178,7 +8302,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+@@ -8002,7 +8126,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
  	update_curr_eevdf(cfs_rq);
  
  	if (flags & ENQUEUE_DELAYED) {
--		requeue_delayed_task(cfs_rq, se);
-+		requeue_delayed_task(cfs_rq, se, flags);
+-		requeue_delayed_entity(cfs_rq, se);
++		requeue_delayed_entity(cfs_rq, se, flags);
  		return;
  	}
  
-@@ -8373,6 +8497,23 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+@@ -8022,7 +8146,7 @@ enqueue_task_fair(struct rq *rq, struct task_struct *p, int flags)
+ 		place_entity(cfs_rq, se, flags);
+ 
+ 	if (se->on_rq && se->sched_delayed)
+-		requeue_delayed_entity(cfs_rq, se);
++		requeue_delayed_entity(cfs_rq, se, flags);
+ 
+ 	weight = enqueue_hierarchy(p, flags);
+ 
+@@ -8192,6 +8316,25 @@ static bool dequeue_task_fair(struct rq *rq, struct task_struct *p, int flags)
  	if (!p->se.sched_delayed)
  		util_est_dequeue(&rq->cfs, p);
  
@@ -1299,14 +1308,16 @@ index 96e6a3b1b3..a06015ee61 100644
 +		if (rq->cfs.curr == &p->se)
 +			update_curr_eevdf(&rq->cfs);
 +		bore_note_sleep(p, rq_clock(rq));
-+		restart_burst_bore(p);
++		if (p->in_iowait ||
++		    !(READ_ONCE(p->__state) & TASK_UNINTERRUPTIBLE))
++			restart_burst_bore(p);
 +	}
 +#endif /* CONFIG_SCHED_BORE */
 +
  	if (!__dequeue_task(rq, p, flags))
  		return false;
  
-@@ -10212,6 +10353,18 @@ static void wakeup_preempt_fair(struct rq *rq, struct task_struct *p, int wake_f
+@@ -9982,6 +10125,18 @@ static void wakeup_preempt_fair(struct rq *rq, struct task_struct *p, int wake_f
  		goto pick;
  	}
  
@@ -1325,7 +1336,7 @@ index 96e6a3b1b3..a06015ee61 100644
  	/*
  	 * Ignore wakee preemption on WF_FORK as it is less likely that
  	 * there is shared data as exec often follow fork.
-@@ -10381,16 +10534,25 @@ static void yield_task_fair(struct rq *rq)
+@@ -10151,16 +10306,25 @@ static void yield_task_fair(struct rq *rq)
  	/*
  	 * Are we the only task in the tree?
  	 */
@@ -1351,7 +1362,7 @@ index 96e6a3b1b3..a06015ee61 100644
  	/*
  	 * Tell update_rq_clock() that we've just updated,
  	 * so we don't do microscopic update in schedule()
-@@ -15512,6 +15674,10 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
+@@ -15229,6 +15393,10 @@ static void switched_to_fair(struct rq *rq, struct task_struct *p)
  	WARN_ON_ONCE(p->se.sched_delayed);
  
  	attach_task_cfs_rq(p);
@@ -1363,10 +1374,10 @@ index 96e6a3b1b3..a06015ee61 100644
  	set_task_max_allowed_capacity(p);
  
 diff --git a/kernel/sched/sched.h b/kernel/sched/sched.h
-index 804c703176..155343d388 100644
+index e656c7059b..e8a8f2d2f5 100644
 --- a/kernel/sched/sched.h
 +++ b/kernel/sched/sched.h
-@@ -2366,7 +2366,11 @@ extern int group_balance_cpu(struct sched_group *sg);
+@@ -2302,7 +2302,11 @@ extern int group_balance_cpu(struct sched_group *sg);
  extern void update_sched_domain_debugfs(void);
  extern void dirty_sched_domain_sysctl(int cpu);
  
@@ -1378,7 +1389,7 @@ index 804c703176..155343d388 100644
  
  static inline const struct cpumask *task_user_cpus(struct task_struct *p)
  {
-@@ -3255,7 +3259,12 @@ static inline void __attach_tasks(struct rq *rq, struct list_head *tasks)
+@@ -3148,7 +3152,12 @@ static inline void attach_one_task(struct rq *rq, struct task_struct *p)
  extern __read_mostly unsigned int sysctl_sched_nr_migrate;
  extern __read_mostly unsigned int sysctl_sched_migration_cost;
  
