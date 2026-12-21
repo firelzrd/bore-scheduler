@@ -1,72 +1,253 @@
 #!/usr/bin/env ruby
 
+require 'optparse'
+require 'io/console'
+
+SCHED_DEBUG = %w[/sys/kernel/debug/sched/debug /proc/sched_debug]
+  .find { |path| File.exist?(path) }
+
+# Columns differ between kernel versions, so locate the fields by their shape:
+# switches, prio, 3 or 4 times (wait, [exec,] sleep, block), BORE score
+TASK_FIELDS = /\s\d+\s+(-?\d+)\s+(?:-?\d+\.\d+\s+){3,4}(\d+)(?=\s|\z)/n
+
 def each_sched_debug_block
-	sched_debug = File.read('/sys/kernel/debug/sched/debug')
-	sched_debug.scan(/.*?\R{2}/m) { |block|
-		yield(block.chomp)
-	}
+  File.binread(SCHED_DEBUG)
+    .lines('', chomp: true) { |block| yield(block) }
 end
 
 def get_task_table(**options)
-# options[:per_cpu]
-	(cpus = Hash.new)[0] = cpu = Hash.new
-	each_sched_debug_block() { |block|
-		case head = (lines = block.lines).shift
-		when /^cpu#(\d+),/
-			if options[:per_cpu]
-				cpus[cpu_idx = $1.to_i] = cpu = Hash.new
-			end
-		when /^runnable tasks:/
-			tasks = (cpu[:tasks] ||= Array.new)
-			lines[2..].each { |line|
-				state = line[1]
-				name  = line[3..17].strip
-				rest  = line[18..].strip.split(/\s+/)
-				tasks << [state, name, *rest]
-			}
-		end
-	}
-	return cpus
+  # options[:per_cpu]
+  (cpus = Hash.new)[0] = cpu = Hash.new
+  each_sched_debug_block() { |block|
+    case head = (lines = block.lines(chomp: true)).shift
+    when /^cpu#(\d+),/
+      if options[:per_cpu]
+        cpus[cpu_idx = $1.to_i] = cpu = Hash.new
+      end
+    when /^runnable tasks:/
+      tasks = (cpu[:tasks] ||= Array.new)
+      lines[2..].each { |line|
+        state = line[1]
+        name  = line[3..17].strip
+        next unless line[18..] =~ TASK_FIELDS
+        tasks << { state: state, name: name, prio: $1.to_i, score: $2.to_i }
+      }
+    end
+  }
+  return cpus
 end
 
-def count_per_burst(task_table)
-	bs_pos = 9
-	bs_pos += 4 if File.exist?('/sys/kernel/debug/sched/base_slice_ns')
-	
-	table = Hash.new
-	task_table[0][:tasks].each { |task|
-		state       = task[ 0]
-		#name        = task[ 1]
-		burst_score = task[bs_pos].to_i
-		
-		table[burst_score] = table.fetch(burst_score, 0) + 1 #if 'RDI'.index(state)
-	}
-	return table
+def count_per_burst(task_table, states)
+  tasks = task_table[0][:tasks] || []
+  abort "Unrecognized format: #{SCHED_DEBUG}" if tasks.empty?
+
+  table = Hash.new
+  tasks.each { |task|
+    score = task[:score]
+    table[score] = table.fetch(score, 0) + 1 if states.index(task[:state])
+  }
+  return table
 end
 
 def show_histogram(num_per_burst_score)
-	printf("\033[2J")
-	puts "Score   Tasks"
-	max_count = [1, num_per_burst_score.values.max].max
-	(0..39).each { |burst_score|
-		count = num_per_burst_score[burst_score] || 0
-		puts "#{burst_score}\t#{count}\t#{'|' * (63.to_f * count / max_count).ceil}"
-	}
+  printf("\033[H\033[2J")
+  puts "Score   Tasks"
+  max_count = [1, *num_per_burst_score.values].max
+  (0..39).each { |burst_score|
+    count = num_per_burst_score[burst_score] || 0
+    puts "#{burst_score}\t#{count}\t#{'|' * (63 * count / max_count)}"
+  }
 end
+
+class Terrain
+  SCORES = 40
+  SIGMA  = 0.55
+  EDGE   = 2.5
+  FIRST  = -EDGE
+  LAST   = SCORES - 1 + EDGE
+  ROW_DY = 3
+  RELIEF = 24
+  MIN_SCALE = 8.0
+  PALETTE = [[45, 95, 150], [50, 175, 190], [140, 220, 120], [250, 205, 70], [255, 90, 60]]
+  DOT_BITS = [[0x01, 0x02, 0x04, 0x40], [0x08, 0x10, 0x20, 0x80]]
+
+  def initialize(interval)
+    @interval  = interval
+    @history   = []
+    @scale     = MIN_SCALE
+    @truecolor = %w[truecolor 24bit].include?(ENV['COLORTERM'])
+    @dimming   = @truecolor ? 0.65 : 0.35
+  end
+
+  def start
+    print "\e[?1049h\e[?25l"
+  end
+
+  def stop
+    print "\e[0m\e[?25h\e[?1049l"
+  end
+
+  def show(counts)
+    resize(*IO.console.winsize)
+    @history.unshift({ counts: counts, curve: nil })
+    @history.pop while @history.size > @depth
+    target = [MIN_SCALE, *@history.map { |row| curve(row).max }].max
+    @scale += (target - @scale) * 0.25
+    @bits   = Array.new(@rows * @cols, 0)
+    @colors = Array.new(@rows * @cols)
+    draw
+    flush(counts)
+  end
+
+  private
+
+  def resize(lines, cols)
+    return if @size == [lines, cols]
+    @size   = [lines, cols]
+    @cols   = [cols, 20].max
+    @rows   = [lines - 3, 4].max
+    @width  = @cols * 2
+    @height = @rows * 4
+    @span   = @width * 4 / 5
+    @relief = [RELIEF, @height * 9 / 20].min
+    @depth  = [(@height - @relief - 2) / ROW_DY + 1, 2].max
+    @slant  = (@width - @span - 1).fdiv(@depth - 1)
+    @kernel = Array.new(@span) { |x|
+      pos = FIRST + x * (LAST - FIRST).fdiv(@span - 1)
+      ((pos - EDGE).ceil..(pos + EDGE).floor).filter_map { |score|
+        [score, Math.exp(-((pos - score) / SIGMA)**2 / 2)] if score.between?(0, SCORES - 1)
+      }
+    }
+    @history.each { |row| row[:curve] = nil }
+    print "\e[2J"
+  end
+
+  def curve(row)
+    row[:curve] ||= @kernel.map { |weights|
+      Math.log2(1 + weights.sum { |score, weight| weight * (row[:counts][score] || 0) })
+    }
+  end
+
+  def draw
+    horizon = Array.new(@width, @height)
+    @history.each_with_index { |row, age|
+      left = (age * @slant).round
+      base = @height - 1 - age * ROW_DY
+      fade = 1.0 - @dimming * age / @depth
+      prev = nil
+      curve(row).each_with_index { |value, i|
+        x      = left + i
+        relief = value / @scale
+        y      = base - (relief * @relief).round
+        from   = prev ? (prev < y ? prev + 1 : prev > y ? prev - 1 : y) : y
+        top, bottom = [from, y].minmax
+        bottom = [bottom, horizon[x] - 1].min
+        ([top, 0].max..bottom).each { |dot_y|
+          plot(x, dot_y, (base - dot_y).fdiv(@relief), fade)
+        }
+        horizon[x] = top if top < horizon[x]
+        prev = y
+      }
+    }
+  end
+
+  def plot(x, y, level, fade)
+    cell = y / 4 * @cols + x / 2
+    @bits[cell] |= DOT_BITS[x % 2][y % 4]
+    @colors[cell] ||= color(level, fade)
+  end
+
+  def color(level, fade)
+    pos   = level.clamp(0.0, 1.0) * (PALETTE.size - 1)
+    index = [pos.floor, PALETTE.size - 2].min
+    rgb   = PALETTE[index].zip(PALETTE[index + 1]).map { |a, b|
+      ((a + (b - a) * (pos - index)) * fade).round
+    }
+    return "\e[38;2;#{rgb.join(';')}m" if @truecolor
+    r, g, b = rgb.map { |v| v < 48 ? 0 : v < 115 ? 1 : (v - 35) / 40 }
+    "\e[38;5;#{16 + 36 * r + 6 * g + b}m"
+  end
+
+  def flush(counts)
+    tasks = counts.values.sum
+    mean  = tasks.zero? ? 0 : counts.sum { |score, count| score * count }.fdiv(tasks)
+    title = format('BORE burst score   active %d   mean %.1f   peak %d   depth %.1f s',
+                   tasks, mean, counts.values.max || 0, @depth * @interval)
+    out = +"\e[?2026h\e[H\e[0m#{title[0, @cols - 1]}\e[K\r\n"
+    @rows.times { |row|
+      last = nil
+      @cols.times { |col|
+        cell = row * @cols + col
+        next out << ' ' if @bits[cell].zero?
+        out << (last = @colors[cell]) if last != @colors[cell]
+        out << (0x2800 + @bits[cell])
+      }
+      out << "\r\n"
+    }
+    out << "\e[0m#{axis('|')}\e[K\r\n#{axis}\e[K\e[?2026l"
+    print out
+    $stdout.flush
+  end
+
+  def axis(mark = nil)
+    line = ' ' * (@cols - 1)
+    [0, 5, 10, 15, 20, 25, 30, 35, 39].each { |score|
+      text = mark || score.to_s
+      line[((score - FIRST) * (@span - 1) / (LAST - FIRST) / 2).round, text.size] = text
+    }
+    line
+  end
+end
+
+options = {}
+OptionParser.new do |opt|
+  opt.on('-i INTERVAL', '--interval INTERVAL', 'Set the update interval in seconds (default: 0.2)') do |v|
+    options[:interval] = v.to_f
+  end
+  opt.on('-b', '--bars', 'Show a bar histogram instead of the terrain') do
+    options[:bars] = true
+  end
+end.parse!
 
 if !Process.uid.zero?
-	STDERR.puts "Root privilege required."
-	exit
+  STDERR.puts "Root privilege required."
+  exit
 end
+
 if !File.exist?('/proc/sys/kernel/sched_bore')
-	STDERR.puts "BORE scheduler not found."
-	exit
+  STDERR.puts "BORE scheduler not found."
+  exit
 end
 
-loop {
-	task_table = get_task_table(per_cpu: false)
-	num_per_burst_score = count_per_burst(task_table)
-	show_histogram(num_per_burst_score)
-	sleep 0.1
-}
+if !SCHED_DEBUG
+  STDERR.puts "sched debug file not found. Is debugfs mounted?"
+  exit
+end
 
+trap('INT') { exit }
+
+interval = options[:interval] || 0.2
+
+if options[:bars]
+  loop {
+    show_histogram(count_per_burst(get_task_table(per_cpu: false), 'RDI'))
+    sleep interval
+  }
+end
+
+if !$stdout.tty?
+  STDERR.puts "The terrain needs a terminal."
+  exit
+end
+
+terrain = Terrain.new(interval)
+begin
+  terrain.start
+  loop {
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    terrain.show(count_per_burst(get_task_table(per_cpu: false), 'RD'))
+    sleep [interval - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started), 0.001].max
+  }
+ensure
+  terrain.stop
+end
