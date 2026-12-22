@@ -1,0 +1,13 @@
+[package]
+name = "borestat"
+version = "1.0.0"
+edition = "2021"
+description = "Watch the burst scores of the BORE CPU scheduler"
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
