@@ -101,7 +101,7 @@ index 0000000000..cd30599e55
 +extern u8   __read_mostly sched_burst_protect_slice_lv;
 +
 +extern uint __read_mostly sched_credit_cap_us;
-+DECLARE_STATIC_KEY_FALSE(sched_credit_key);
++DECLARE_STATIC_KEY_TRUE(sched_credit_key);
 +
 +DECLARE_STATIC_KEY_TRUE(sched_burst_protect_slice_cond_key);
 +DECLARE_STATIC_KEY_FALSE(sched_burst_protect_slice_prefer_key);
@@ -117,7 +117,7 @@ index 0000000000..cd30599e55
 +		      u64 clone_flags, u64 now);
 +extern void bore_run(struct task_struct *p, u64 delta_exec);
 +extern void bore_sleep(struct task_struct *p, int flags, u64 now);
-+extern void bore_wake(struct task_struct *p);
++extern void bore_wake(struct task_struct *p, struct rq *rq);
 +extern void bore_yield(struct task_struct *p);
 +extern void bore_switched_to_fair(struct task_struct *p);
 +
@@ -294,7 +294,7 @@ new file mode 100644
 index 0000000000..049280db23
 --- /dev/null
 +++ b/kernel/sched/bore.c
-@@ -0,0 +1,753 @@
+@@ -0,0 +1,757 @@
 +/*
 + *  Burst-Oriented Response Enhancer (BORE) CPU Scheduler
 + *  Copyright (C) 2021-2025 Masahito Suzuki <firelzrd@gmail.com>
@@ -371,7 +371,7 @@ index 0000000000..049280db23
 +DEFINE_STATIC_KEY_TRUE(sched_burst_ancestor_key);
 +DEFINE_STATIC_KEY_TRUE (sched_burst_protect_slice_cond_key);
 +DEFINE_STATIC_KEY_FALSE(sched_burst_protect_slice_prefer_key);
-+DEFINE_STATIC_KEY_FALSE(sched_credit_key);
++DEFINE_STATIC_KEY_TRUE(sched_credit_key);
 +
 +static inline u32 log2p1_u64_u32fp(u64 v, u8 fp) {
 +	if (unlikely(!v)) return 0;
@@ -500,13 +500,17 @@ index 0000000000..049280db23
 +		restart_burst(p);
 +}
 +
-+void bore_wake(struct task_struct *p) {
-+	struct sched_entity *se = &p->se;
-+	s64 slept = rq_clock(task_rq(p)) - p->bore.sleep_start;
++void bore_wake(struct task_struct *p, struct rq *rq) {
++	u64 sleep_start = p->bore.sleep_start;
++	struct sched_entity *se;
++	s64 slept;
 +	u64 credit;
 +
-+	if (!p->bore.sleep_start || slept <= 0) return;
++	if (!sleep_start) return;
++	slept = rq_clock(rq) - sleep_start;
++	if (slept <= 0) return;
 +	p->bore.sleep_start = 0;
++	se = &p->se;
 +	credit = min_t(u64, slept, (u64)sched_credit_cap_us * NSEC_PER_USEC);
 +
 +	if (credit && se->deadline > credit)
@@ -725,8 +729,8 @@ index 0000000000..049280db23
 +	memset(&init_task.bore, 0, sizeof(init_task.bore));
 +	update_inherit_type();
 +
-+	if (sched_credit_cap_us)
-+		static_branch_enable(&sched_credit_key);
++	if (!sched_credit_cap_us)
++		static_branch_disable(&sched_credit_key);
 +}
 +
 +static void readjust_all_task_weights(void) {
@@ -1443,10 +1447,10 @@ index 7280ed04c9..cd0d3e37a9 100644
 +
 +#ifdef CONFIG_SCHED_BORE
 +	if (static_branch_likely(&sched_bore_key) &&
-+	    static_branch_unlikely(&sched_credit_key) &&
++	    static_branch_likely(&sched_credit_key) &&
 +	    entity_is_task(se) && (flags & ENQUEUE_WAKEUP) &&
 +	    !se->sched_delayed) {
-+		bore_wake(task_of(se));
++		bore_wake(task_of(se), rq_of(cfs_rq));
 +	}
 +#endif /* CONFIG_SCHED_BORE */
  }
